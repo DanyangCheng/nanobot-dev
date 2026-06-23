@@ -1320,17 +1320,18 @@ def agent(
     from nanobot.cron.service import CronService
     from nanobot.providers.image_generation import image_gen_provider_configs
 
-    config = _load_runtime_config(config, workspace)
-    sync_workspace_templates(config.workspace_path)
+    _config = _load_runtime_config(config, workspace)
+    # 同步工作区提示词模板
+    sync_workspace_templates(_config.workspace_path)
 
     bus = MessageBus()
 
     # Preserve existing single-workspace installs, but keep custom workspaces clean.
-    if is_default_workspace(config.workspace_path):
-        _migrate_cron_store(config)
+    if is_default_workspace(_config.workspace_path):
+        _migrate_cron_store(_config)
 
     # Create cron service with workspace-scoped store
-    cron_store_path = config.workspace_path / "cron" / "jobs.json"
+    cron_store_path = _config.workspace_path / "cron" / "jobs.json"
     cron = CronService(cron_store_path)
 
     if logs:
@@ -1340,9 +1341,9 @@ def agent(
 
     try:
         agent_loop = AgentLoop.from_config(
-            config, bus,
+            _config, bus,
             cron_service=cron,
-            image_generation_provider_configs=image_gen_provider_configs(config),
+            image_generation_provider_configs=image_gen_provider_configs(_config),
         )
     except ValueError as exc:
         console.print(f"[red]Error: {exc}[/red]")
@@ -1390,8 +1391,8 @@ def agent(
         async def run_once():
             renderer = StreamRenderer(
                 render_markdown=markdown,
-                bot_name=config.agents.defaults.bot_name,
-                bot_icon=config.agents.defaults.bot_icon,
+                bot_name=_config.agents.defaults.bot_name,
+                bot_icon=_config.agents.defaults.bot_icon,
             )
             response = await agent_loop.process_direct(
                 message, session_id,
@@ -1417,8 +1418,8 @@ def agent(
         # Interactive mode — route through bus like other channels
         from nanobot.bus.events import InboundMessage
         _init_prompt_session()
-        _model, _preset_tag = _model_display(config)
-        _icon = config.agents.defaults.bot_icon or __logo__
+        _model, _preset_tag = _model_display(_config)
+        _icon = _config.agents.defaults.bot_icon or __logo__
         console.print(f"{_icon} Interactive mode [bold blue]({_model})[/bold blue]{_preset_tag} — type [bold]exit[/bold] or [bold]Ctrl+C[/bold] to quit\n")
 
         if ":" in session_id:
@@ -1444,7 +1445,7 @@ def agent(
 
         async def run_interactive():
             bus_task = asyncio.create_task(agent_loop.run())
-            turn_done = asyncio.Event()
+            turn_done = asyncio.Event() # 控制用户输入，当Agent正在思考或说话时，用户不能输入
             turn_done.set()
             turn_response: list[tuple[str, dict]] = []
             renderer: StreamRenderer | None = None
@@ -1460,12 +1461,14 @@ def agent(
                                 await renderer.on_delta(msg.content)
                             continue
                         if msg.metadata.get("_stream_end"):
+                            # 本段消息结束
                             if renderer:
                                 await renderer.on_end(
                                     resuming=msg.metadata.get("_resuming", False),
                                 )
                             continue
                         if msg.metadata.get("_streamed"):
+                            # 本轮对话结束
                             turn_done.set()
                             continue
 
@@ -1475,10 +1478,11 @@ def agent(
                             agent_loop.channels_config,
                             renderer,
                             reasoning_buffer,
-                        ):
+                        ):# 打印思维链、工具调用
                             continue
 
                         if not turn_done.is_set():
+                            # 非流式对话
                             if msg.content:
                                 turn_response.append((msg.content, dict(msg.metadata or {})))
                             turn_done.set()
@@ -1499,6 +1503,7 @@ def agent(
             try:
                 while True:
                     try:
+                        # 过滤掉AI蹦字时的输入
                         _flush_pending_tty_input()
                         # Stop spinner before user input to avoid prompt_toolkit conflicts
                         if renderer:
@@ -1514,14 +1519,14 @@ def agent(
                             break
 
                         turn_done.clear()
-                        turn_response.clear()
+                        turn_response.clear() # 清空上一轮状态
                         reasoning_buffer.clear()
                         renderer = StreamRenderer(
                             render_markdown=markdown,
-                            bot_name=config.agents.defaults.bot_name,
-                            bot_icon=config.agents.defaults.bot_icon,
+                            bot_name=_config.agents.defaults.bot_name,
+                            bot_icon=_config.agents.defaults.bot_icon,
                         )
-
+                        # 将输入发给总线
                         await bus.publish_inbound(InboundMessage(
                             channel=cli_channel,
                             sender_id="user",
@@ -1529,10 +1534,11 @@ def agent(
                             content=user_input,
                             metadata={"_wants_stream": True},
                         ))
-
+                        
+                        # 交出控制权，等待Agent思考或说话
                         await turn_done.wait()
 
-                        if turn_response:
+                        if turn_response: # 非流式输出，直接打印
                             content, meta = turn_response[0]
                             if content and not meta.get("_streamed"):
                                 if renderer:

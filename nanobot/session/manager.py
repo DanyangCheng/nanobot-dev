@@ -149,10 +149,12 @@ class Session:
             max_messages,
             extend_to_user=extend_to_user,
         )
+        # 按消息数量切片
         sliced = unconsolidated[start_idx:]
 
         # Avoid starting mid-turn when possible, except for proactive
         # assistant deliveries that the user may be replying to.
+        # 边界对齐，避免从半轮对话开始（第一条消息必须是用户的）
         for i, message in enumerate(sliced):
             if message.get("role") == "user":
                 start = i
@@ -162,29 +164,34 @@ class Session:
                 break
 
         # Drop orphan tool results at the front.
+        # 移除开头的孤儿工具结果（缺少对应的助手工具调用）
         start = find_legal_message_start(sliced)
         if start:
             sliced = sliced[start:]
 
         out: list[dict[str, Any]] = []
         for message in sliced:
+            # 跳过命令消息
             if message.get("_command"):
                 continue
             content = message.get("content", "")
             role = message.get("role")
             if role == "assistant" and isinstance(content, str):
+                # 清除消息时间戳、本地图片路径、工具调用回显
                 content = _sanitize_assistant_replay_text(content)
             # Synthesize an ``[image: path]`` breadcrumb from the persisted
             # ``media`` kwarg so LLM replay still sees *something* where the
             # image used to be. Without this, an image-only user turn
             # replays as an empty user message — the assistant's reply then
             # looks like it's responding to nothing.
+            # 将多媒体替换为占位符
             media = message.get("media")
             if role == "user" and isinstance(media, list) and media and isinstance(content, str):
                 breadcrumbs = "\n".join(
                     image_placeholder_text(p) for p in media if isinstance(p, str) and p
                 )
                 content = f"{content}\n{breadcrumbs}" if content else breadcrumbs
+            # 添加CLI应用附件信息
             cli_apps = message.get("cli_apps")
             if role == "user" and isinstance(cli_apps, list) and cli_apps and isinstance(content, str):
                 cli_lines: list[str] = []
@@ -202,6 +209,7 @@ class Session:
                 if cli_lines:
                     breadcrumbs = "\n".join(cli_lines)
                     content = f"{content}\n{breadcrumbs}" if content else breadcrumbs
+            # 添加MCP预设附件信息
             mcp_presets = message.get("mcp_presets")
             if (
                 role == "user"
@@ -227,12 +235,13 @@ class Session:
             if role == "assistant" and isinstance(content, str) and not content.strip():
                 if not any(key in message for key in ("tool_calls", "reasoning_content", "thinking_blocks")):
                     continue
+            # 构建输出条目
             entry: dict[str, Any] = {"role": message["role"], "content": content}
             for key in ("tool_calls", "tool_call_id", "name", "reasoning_content", "thinking_blocks"):
                 if key in message:
                     entry[key] = message[key]
             out.append(entry)
-
+        # token预算裁剪
         if max_tokens > 0 and out:
             kept: list[dict[str, Any]] = []
             used = 0
@@ -279,6 +288,7 @@ class Session:
         *,
         extend_to_user: bool = False,
     ) -> tuple[list[dict], int]:
+        # 该函数设计并不合理
         """Keep a legal recent suffix, optionally extending it back to a user turn.
 
         Returns ``(dropped, already_consolidated_count)`` where *dropped* is
@@ -373,8 +383,8 @@ class Session:
         dropped, already_consolidated = self.retain_recent_legal_suffix(limit)
         if not dropped:
             return
-
         archive_chunk = dropped[already_consolidated:]
+        # 持久化回调
         if archive_chunk and on_archive:
             on_archive(archive_chunk)
         logger.info(
@@ -398,9 +408,11 @@ class SessionManager:
         self.sessions_dir = ensure_dir(self.workspace / "sessions")
         self.legacy_sessions_dir = get_legacy_sessions_dir()
         self._cache: dict[str, Session] = {}
+        # 从磁盘上载入的session缓存
 
     @staticmethod
     def safe_key(key: str) -> str:
+        # 将session_key转换为安全的文件名
         """Public helper used by HTTP handlers to map an arbitrary key to a stable filename stem."""
         return safe_filename(key.replace(":", "_"))
 

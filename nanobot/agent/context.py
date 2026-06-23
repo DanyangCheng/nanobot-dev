@@ -75,26 +75,30 @@ class ContextBuilder:
     ) -> str:
         """Build the system prompt from identity, bootstrap files, memory, and skills."""
         root = workspace or self.workspace
+        # 身份信息
         parts = [self._get_identity(channel=channel, workspace=root)]
-
+        # 基础行为规范
         bootstrap = self._load_bootstrap_files(root)
         if bootstrap:
             parts.append(bootstrap)
-
+        # 内置工具使用规则
         parts.append(render_template("agent/tool_contract.md"))
-
+        # 长期记忆
         memory = self.memory.get_memory_context()
         if memory and not self._is_template_content(self.memory.read_memory(), "memory/MEMORY.md"):
             parts.append(f"# Memory\n\n{memory}")
 
+        # 注入常驻SKILL
         always_skills = self.skills.get_always_skills()
         if always_skills:
+            # 从SKILL.md加载
             always_content = self.skills.load_skills_for_context(always_skills)
             if always_content:
                 parts.append(f"# Active Skills\n\n{always_content}")
-
+        # 注入非常驻SKILL
         skills_summary = self.skills.build_skills_summary(exclude=set(always_skills))
         if skills_summary:
+            # 对于非常驻SKILL，要求模型使用read_file工具读取SKILL文件
             parts.append(render_template("agent/skills_section.md", skills_summary=skills_summary))
 
         if include_memory_recent_history:
@@ -103,6 +107,7 @@ class ContextBuilder:
                 session_key=session_key,
                 unified_session=unified_session,
             )
+            # 注入摘要记忆
             if entries:
                 capped = entries[-self._MAX_RECENT_HISTORY:]
                 history_text = "\n".join(
@@ -118,6 +123,7 @@ class ContextBuilder:
 
     def _get_identity(self, channel: str | None = None, workspace: Path | None = None) -> str:
         """Get the core identity section."""
+        # 操作系统信息、python版本、消息来源
         root = workspace or self.workspace
         workspace_path = str(root.expanduser().resolve())
         system = platform.system()
@@ -139,7 +145,8 @@ class ContextBuilder:
         sender_id: str | None = None,
         supplemental_lines: Sequence[str] | None = None,
     ) -> str:
-        """Build untrusted runtime metadata block appended after user content."""
+        """Build untrusted runtime metadata block appended after user content. """
+        # 添加运行时信息：时间、消息来源、发送者
         lines = [f"Current Time: {current_time_str(timezone)}"]
         if channel and chat_id:
             lines += [f"Channel: {channel}", f"Chat ID: {chat_id}"]
@@ -151,11 +158,15 @@ class ContextBuilder:
 
     @staticmethod
     def _merge_message_content(left: Any, right: Any) -> str | list[dict[str, Any]]:
+        """
+            Merge two pieces of message content into one.
+        """
+        
         if isinstance(left, str) and isinstance(right, str):
             return f"{left}\n\n{right}" if left else right
 
         def _to_blocks(value: Any) -> list[dict[str, Any]]:
-            if isinstance(value, list):
+            if isinstance(value, list): 
                 return [item if isinstance(item, dict) else {"type": "text", "text": str(item)} for item in value]
             if value is None:
                 return []
@@ -165,6 +176,8 @@ class ContextBuilder:
 
     def _load_bootstrap_files(self, workspace: Path | None = None) -> str:
         """Load all bootstrap files from workspace."""
+        # 加载引导文件："AGENTS.md", "SOUL.md", "USER.md"
+        # 将智能体的灵魂规范、用户行为偏好注入给大模型
         parts = []
         root = workspace or self.workspace
 
@@ -214,6 +227,7 @@ class ContextBuilder:
             extra.extend(runtime_lines(runtime_state, inbound_message, root, skip=skip_runtime_lines))
         if current_runtime_lines:
             extra.extend(line for line in current_runtime_lines if line)
+        # 运行时上下文
         runtime_ctx = self._build_runtime_context(
             channel,
             chat_id,
@@ -221,6 +235,7 @@ class ContextBuilder:
             sender_id=sender_id,
             supplemental_lines=extra or None,
         )
+        # 用户消息：文本 + 图片(Base64)
         user_content = self._build_user_content(current_message, media)
 
         # Merge runtime context and user content into a single user message
@@ -231,6 +246,7 @@ class ContextBuilder:
             merged = f"{user_content}\n\n{runtime_ctx}"
         else:
             merged = user_content + [{"type": "text", "text": runtime_ctx}]
+        # 组装系统提示和未压缩的历史消息
         messages = [
             {
                 "role": "system",
@@ -246,11 +262,13 @@ class ContextBuilder:
             },
             *history,
         ]
+        # 合并用户消息
         if messages[-1].get("role") == current_role:
             last = dict(messages[-1])
             last["content"] = self._merge_message_content(last.get("content"), merged)
             messages[-1] = last
             return messages
+        # 创建新的用户消息
         messages.append({"role": current_role, "content": merged})
         return messages
 

@@ -77,28 +77,42 @@ class AgentRunSpec:
     """Configuration for a single agent execution."""
 
     initial_messages: list[dict[str, Any]]
+    # 当前可用的工具注册表
     tools: ToolRegistry
+    # 模型名称
     model: str
+    # “React”的最大轮次上限
     max_iterations: int
+    # 单次工具执行返回结果的最大字符截断长度
     max_tool_result_chars: int
     temperature: float | None = None
     max_tokens: int | None = None
     reasoning_effort: str | None = None
     hook: AgentHook | None = None
     error_message: str | None = _DEFAULT_ERROR_MESSAGE
+    # 当触发 max_iterations 耗尽中断时，返回给用户的自定义错误模版提示词
     max_iterations_message: str | None = None
+    # 是否允许将大模型单轮申请的多个工具进行异步并发执行
     concurrent_tools: bool = False
+    # 工具执行发生异常时，是否直接将整个智能体循环宣告失败。
     fail_on_tool_error: bool = False
+    # 工作空间路径
     workspace: Path | None = None
+    # 当前会话标识
     session_key: str | None = None
+    # 大模型所能承载的全量上下文窗口 Token 总容量上限
     context_window_tokens: int | None = None
+    # 手动设定的上下文块 Token 硬预算边界
     context_block_limit: int | None = None
+    # 调用底层大模型提供商时的重试策略模式
     provider_retry_mode: str = "standard"
+    # 智能体执行进度的实时状态回调函数
     progress_callback: Any | None = None
     stream_progress_deltas: bool = True
     retry_wait_callback: Any | None = None
     checkpoint_callback: Any | None = None
     injection_callback: Any | None = None
+    # LLM模型响应超时时间
     llm_timeout_s: float | None = None
     goal_active_predicate: Callable[[], bool] | None = None
     goal_continue_message: GoalContinueMessage | None = None
@@ -345,6 +359,7 @@ class AgentRunner:
         messages: list[dict[str, Any]],
     ) -> AgentRunResult:
         final_content: str | None = None
+        # 计费与审计
         tools_used: list[str] = []
         usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
         error: str | None = None
@@ -427,9 +442,11 @@ class AgentRunner:
                 await hook.emit_reasoning_end()
                 context.streamed_reasoning = True
 
+            # 需要调用工具
             if response.should_execute_tools:
                 context.tool_calls = list(response.tool_calls)
                 if hook.wants_streaming():
+                    # 本段大模型输出结束，向外层广播吊住前端流式状态
                     await hook.on_stream_end(context, resuming=True)
 
                 assistant_message = build_assistant_message(
@@ -452,7 +469,7 @@ class AgentRunner:
                 )
 
                 await hook.before_execute_tools(context)
-
+                # 工具执行
                 results, new_events, fatal_error = await self._execute_tools(
                     spec,
                     response.tool_calls,
@@ -468,6 +485,7 @@ class AgentRunner:
                 context.tool_results = list(results)
                 context.tool_events = list(new_events)
                 completed_tool_results: list[dict[str, Any]] = []
+                # 逐一记录工具调用结果，并将结果作为tool message附加到Message列表
                 for tool_call, result in zip(response.tool_calls, results):
                     tool_message = {
                         "role": "tool",
@@ -482,7 +500,8 @@ class AgentRunner:
                     }
                     messages.append(tool_message)
                     completed_tool_results.append(tool_message)
-                if fatal_error is not None:
+                # 工具调用失败，尝试恢复
+                if fatal_error is not None: 
                     error = f"Error: {type(fatal_error).__name__}: {fatal_error}"
                     final_content = error
                     stop_reason = "tool_error"
@@ -491,6 +510,7 @@ class AgentRunner:
                     context.error = error
                     context.stop_reason = stop_reason
                     await hook.after_iteration(context)
+                    # 1.（中途注入）工具执行发生致命错误后：通过用户新发消息尝试恢复循环
                     should_continue, injection_cycles = await self._try_drain_injections(
                         spec, messages, None, injection_cycles,
                         phase="after tool error",
@@ -499,6 +519,7 @@ class AgentRunner:
                         had_injections = True
                         continue
                     break
+                # 工具执行成功，发送工具执行结果的快照
                 await self._emit_checkpoint(
                     spec,
                     {
@@ -512,7 +533,7 @@ class AgentRunner:
                 )
                 empty_content_retries = 0
                 length_recovery_count = 0
-                # Checkpoint 1: drain injections after tools, before next LLM call
+                # 2.（中途注入）工具顺利执行完毕后：在大模型下一次思考式，将中途的用户消息附加到工具回执后面
                 _drained, injection_cycles = await self._try_drain_injections(
                     spec, messages, None, injection_cycles,
                     phase="after tool execution",
@@ -521,7 +542,8 @@ class AgentRunner:
                     had_injections = True
                 await hook.after_iteration(context)
                 continue
-
+            # 执行到这说明没有进行工具调用
+            
             if response.has_tool_calls:
                 logger.warning(
                     "Ignoring tool calls under finish_reason='{}' for {}",
@@ -530,6 +552,7 @@ class AgentRunner:
                 )
 
             clean = hook.finalize_content(context, response.content)
+            # 大模型由于某些特定的安全过滤或云端网络断流，偶尔会吐出完全空白的文本，在最大重试限额_MAX_EMPTY_RETRIES内打印警告并重试
             if response.finish_reason != "error" and is_blank_text(clean):
                 empty_content_retries += 1
                 if empty_content_retries < _MAX_EMPTY_RETRIES:
@@ -544,6 +567,7 @@ class AgentRunner:
                         await hook.on_stream_end(context, resuming=False)
                     await hook.after_iteration(context)
                     continue
+                # 重试次数超过最大限额
                 logger.warning(
                     "Empty response on turn {} for {} after {} retries; attempting finalization",
                     iteration,
@@ -552,6 +576,7 @@ class AgentRunner:
                 )
                 if hook.wants_streaming():
                     await hook.on_stream_end(context, resuming=False)
+                # 自愈函数，通常会在 Prompt 尾部追加强烈的引导词强行逼迫大模型闭环输出
                 retry_messages = self._finalization_retry_messages(messages_for_model)
                 response = await self._request_finalization_retry(spec, messages_for_model)
                 retry_usage = self._usage_or_estimate(spec, retry_messages, response)
@@ -561,8 +586,8 @@ class AgentRunner:
                 context.usage = dict(raw_usage)
                 context.tool_calls = list(response.tool_calls)
                 clean = hook.finalize_content(context, response.content)
-
             if response.finish_reason == "length" and not is_blank_text(clean):
+            # 大模型输出超越最大限额
                 length_recovery_count += 1
                 if length_recovery_count <= _MAX_LENGTH_RECOVERIES:
                     logger.info(
@@ -574,6 +599,9 @@ class AgentRunner:
                     )
                     if hook.wants_streaming():
                         await hook.on_stream_end(context, resuming=True)
+                    # 在上下文最尾部追加一条隐式的系统提示词
+                    # 直接进入下一轮循环，让大模型顺着断口流畅
+                    # 地拼接生成，实现近乎无限长文本输出能力。
                     messages.append(build_assistant_message(
                         clean,
                         reasoning_content=response.reasoning_content,
@@ -594,6 +622,8 @@ class AgentRunner:
             # Check for mid-turn injections BEFORE signaling stream end.
             # If injections are found we keep the stream alive (resuming=True)
             # so streaming channels don't prematurely finalize the card.
+            # 3.（中途注入）大模型完整回答输出后，大模型没有调用工具，而是顺利生成了最终的文本解答。
+            # 将用户中途消息注入上下文，激活长期目标，前端流保活
             should_continue, injection_cycles = await self._try_drain_injections(
                 spec, messages, assistant_message, injection_cycles,
                 phase="after final response",
@@ -622,6 +652,7 @@ class AgentRunner:
                 context.error = error
                 context.stop_reason = stop_reason
                 await hook.after_iteration(context)
+                # 4.（中途注入）大模型请求返回错误：利用用户消息尝试自愈
                 should_continue, injection_cycles = await self._try_drain_injections(
                     spec, messages, None, injection_cycles,
                     phase="after LLM error",
@@ -639,6 +670,7 @@ class AgentRunner:
                 context.error = error
                 context.stop_reason = stop_reason
                 await hook.after_iteration(context)
+                # 4.（中途注入）大模型请求返回空白文本：利用用户消息尝试自愈
                 should_continue, injection_cycles = await self._try_drain_injections(
                     spec, messages, None, injection_cycles,
                     phase="after empty response",
@@ -647,7 +679,7 @@ class AgentRunner:
                     had_injections = True
                     continue
                 break
-
+            # If we get here, the response is not blank and not an error.
             messages.append(assistant_message or build_assistant_message(
                 clean,
                 reasoning_content=response.reasoning_content,
@@ -676,6 +708,7 @@ class AgentRunner:
             # independent inbound messages by _dispatch's finally block.
             # We include them before the no-tools finalization pass so the
             # final response can account for every known follow-up.
+            # 4.（中途注入）迭代次数耗尽：抽干所有注入，塞进历史记录
             drained_after_max_iterations, injection_cycles = await self._try_drain_injections(
                 spec, messages, None, injection_cycles,
                 phase="after max_iterations",
@@ -736,6 +769,7 @@ class AgentRunner:
         *,
         malformed_retry: bool = False,
     ):
+        # ----- 动态超时时间确定
         timeout_s: float | None = spec.llm_timeout_s
         if timeout_s is None:
             # Default to a finite timeout to avoid per-session lock starvation when an LLM
@@ -748,12 +782,13 @@ class AgentRunner:
                 timeout_s = 300.0
         if timeout_s is not None and timeout_s <= 0:
             timeout_s = None
-
+        # 构建请求参数
         kwargs = self._build_request_kwargs(
             spec,
             messages,
             tools=spec.tools.get_definitions(),
         )
+        # 流式特征探测与状态初始化
         wants_streaming = hook.wants_streaming()
         wants_progress_streaming = (
             not wants_streaming
@@ -764,7 +799,7 @@ class AgentRunner:
 
         progress_state: dict[str, bool] | None = None
         live_file_edits: StreamingFileEditTracker | None = None
-
+        # 动态文件编辑追踪器绑定
         if (
             spec.progress_callback is not None
             and on_progress_accepts_file_edit_events(spec.progress_callback)
@@ -807,12 +842,16 @@ class AgentRunner:
 
             coro = self.provider.chat_stream_with_retry(
                 **kwargs,
+                # 接收普通文本token
                 on_content_delta=_stream,
+                # 接收模型“深度思考内容”
                 on_thinking_delta=_thinking,
                 on_tool_call_delta=_tool_call_delta if live_file_edits is not None else None,
                 on_stream_recover=_stream_recover,
             )
         elif wants_progress_streaming:
+            # 进度增量流模式
+            # 通过局部变量 stream_buf 和 IncrementalThinkExtractor 进行手动截流与剥离：
             stream_buf = ""
             think_extractor = IncrementalThinkExtractor()
             progress_state = {"reasoning_open": False}
@@ -843,8 +882,9 @@ class AgentRunner:
                 on_tool_call_delta=_tool_call_delta if live_file_edits is not None else None,
             )
         else:
+            # 非流式模式，等待模型全量返回
             coro = self.provider.chat_with_retry(**kwargs)
-
+        # 网闸超时防护与异步执行
         # Streaming requests already have provider-level idle timeouts
         # (NANOBOT_STREAM_IDLE_TIMEOUT_S). Do not also apply the outer wall-clock
         # LLM timeout here, or healthy long reasoning streams can be killed just

@@ -98,11 +98,11 @@ class StreamRenderer:
         bot_name: str = "nanobot",
         bot_icon: str = "🐈",
     ):
-        self._md = render_markdown
-        self._show_spinner = show_spinner
-        self._bot_name = bot_name
+        self._md = render_markdown # 是否渲染markdown
+        self._show_spinner = show_spinner # 是否显示spinner
+        self._bot_name = bot_name 
         self._bot_icon = bot_icon
-        self._buf = ""
+        self._buf = "" # 消息缓冲
         self.streamed = False
         self._console = _make_console()
         self._live: Live | None = None

@@ -270,6 +270,7 @@ class MemoryStore:
                     limit, len(raw),
                 )
             raw = truncate_text(raw, limit)
+        # 在message中删除CoT部分
         content = strip_think(raw)
         # Cursor allocation and the append must be atomic: concurrent writers
         # could otherwise read the same current cursor and emit duplicates.
@@ -693,6 +694,7 @@ class Consolidator:
         tokens_to_remove: int,
     ) -> tuple[int, int] | None:
         """Pick a user-turn boundary that removes enough old prompt tokens."""
+        # 选择一个以用户消息起始的边界，移除旧消息
         start = session.last_consolidated
         if start >= len(session.messages) or tokens_to_remove <= 0:
             return None
@@ -891,10 +893,11 @@ class Consolidator:
         """
         if self.context_window_tokens <= 0:
             return
-
+        # 会话锁，确保只有一个任务修改该会话
         lock = self.get_lock(session.key)
         async with lock:
             # Refresh session reference: AutoCompact may have replaced it.
+            # 后台autocompact可能对该会话进行了修改
             fresh = self.sessions.get_or_create(session.key)
             if fresh is not session:
                 session = fresh

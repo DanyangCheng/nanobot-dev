@@ -97,20 +97,21 @@ class StateTraceEntry:
 
 @dataclass
 class TurnContext:
-    msg: InboundMessage
-    session_key: str
-    state: TurnState
-    turn_id: str
-    session: Session | None = None
+    # 记录智能体状态机状态流转
+    msg: InboundMessage # 当前回合的输入消息
+    session_key: str # 当前会话唯一ID
+    state: TurnState # 当前状态机状态
+    turn_id: str # 当前回合流水号 session_key + time
+    session: Session | None = None # 持久化全局Session对象
 
-    history: list[dict[str, Any]] = field(default_factory=list)
-    initial_messages: list[dict[str, Any]] = field(default_factory=list)
+    history: list[dict[str, Any]] = field(default_factory=list) # 数据库加载的历史对话
+    initial_messages: list[dict[str, Any]] = field(default_factory=list) # 准备好的初始消息
 
-    final_content: str | None = None
-    tools_used: list[str] = field(default_factory=list)
+    final_content: str | None = None # 展示给用户的纯文本回答
+    tools_used: list[str] = field(default_factory=list) # 当前回合成功调用的工具名称列表
     all_messages: list[dict[str, Any]] = field(default_factory=list)
-    stop_reason: str = ""
-    had_injections: bool = False
+    stop_reason: str = "" # 大模型停止生成的原因
+    had_injections: bool = False # 当前回合是否发生过“中途注入”
 
     user_persisted_early: bool = False
     save_skip: int = 0
@@ -134,7 +135,7 @@ class TurnContext:
     turn_wall_started_at: float = field(default_factory=time.time)
     visible_run_started_at: float | None = None
     turn_latency_ms: int | None = None
-
+    # 状态机的变迁轨迹
     trace: list[StateTraceEntry] = field(default_factory=list)
 
 
@@ -169,14 +170,14 @@ class AgentLoop:
     # Event-driven state transition table.
     # Handlers return an event string; the driver looks up the next state here.
     _TRANSITIONS: dict[tuple[TurnState, str], TurnState] = {
-        (TurnState.RESTORE, "ok"): TurnState.COMPACT,
-        (TurnState.COMPACT, "ok"): TurnState.COMMAND,
-        (TurnState.COMMAND, "dispatch"): TurnState.BUILD,
-        (TurnState.COMMAND, "shortcut"): TurnState.DONE,
-        (TurnState.BUILD, "ok"): TurnState.RUN,
-        (TurnState.RUN, "ok"): TurnState.SAVE,
-        (TurnState.SAVE, "ok"): TurnState.RESPOND,
-        (TurnState.RESPOND, "ok"): TurnState.DONE,
+        (TurnState.RESTORE, "ok"): TurnState.COMPACT, # 状态恢复与唤醒
+        (TurnState.COMPACT, "ok"): TurnState.COMMAND, # 上下文压缩与 Token 管理
+        (TurnState.COMMAND, "dispatch"): TurnState.BUILD, # 复杂的业务需求
+        (TurnState.COMMAND, "shortcut"): TurnState.DONE, # 快捷本地指令
+        (TurnState.BUILD, "ok"): TurnState.RUN, # 组装网络请求 Payload
+        (TurnState.RUN, "ok"): TurnState.SAVE, # 核心推理与工具循环
+        (TurnState.SAVE, "ok"): TurnState.RESPOND, # 持久化快照
+        (TurnState.RESPOND, "ok"): TurnState.DONE, # 表现层收尾与 UI 终结
     }
 
     def __init__(
@@ -521,6 +522,7 @@ class AgentLoop:
         session_key: str | None = None,
     ) -> None:
         """Update context for all tools that need routing info."""
+        # 某些工具需要运行上下文
         from nanobot.agent.tools.context import ContextAware
 
         effective_key = session_key or session_key_for_channel(
@@ -710,6 +712,7 @@ class AgentLoop:
 
         Returns (final_content, tools_used, messages, stop_reason, had_injections).
         """
+        # 将运行时资源限制同步到子Agent
         self._sync_subagent_runtime_limits()
 
         loop_hook = AgentProgressHook(
@@ -726,6 +729,7 @@ class AgentLoop:
             on_iteration=lambda iteration: setattr(self, "_current_iteration", iteration),
         )
         run_hooks = [*self._extra_hooks, *(hooks or [])]
+        # 当底层大模型每跑完一个工具或陷入长思考前，都会通过该闭包将当前的快照丢给当前会话
         hook: AgentHook = loop_hook
         if run_hooks and (not ephemeral or run_extra_hooks_for_ephemeral):
             hook = CompositeHook([loop_hook, *run_hooks])
@@ -744,6 +748,7 @@ class AgentLoop:
             loop alive so subsequent sub-agent completions are consumed
             in-order rather than dispatched separately.
             """
+            # 取出 pending_queue 中用于 midturn inject 的消息
             if pending_queue is None:
                 return []
 
@@ -757,6 +762,7 @@ class AgentLoop:
                 return {"role": "user", "content": user_content}
 
             items: list[dict[str, Any]] = []
+            # 取出用户的midturn inject的消息
             while len(items) < limit:
                 try:
                     items.append(_to_user_message(pending_queue.get_nowait()))
@@ -766,9 +772,11 @@ class AgentLoop:
             # Block if nothing drained but sub-agents spawned in this dispatch
             # are still running.  Keeps the runner loop alive so subsequent
             # completions are injected in-order rather than dispatched separately.
+            # 如果 pending_queue 为空，但 session 中还有正在运行的子智能体，则等待最多 5 分钟，直到有消息可用
             if (not items
                     and session is not None
                     and self.subagents.get_running_count_by_session(session.key) > 0):
+                # 子智能体的结果也会被放入 pending_queue 中
                 try:
                     msg = await asyncio.wait_for(pending_queue.get(), timeout=300)
                 except asyncio.TimeoutError:
@@ -787,6 +795,7 @@ class AgentLoop:
             return items
 
         active_session_key = session.key if session else session_key
+
         effective_scope = self.workspace_scopes.for_turn(
             channel=channel,
             message_metadata=metadata,
@@ -799,6 +808,7 @@ class AgentLoop:
             session_key=active_session_key,
             metadata=dict(metadata or {}),
         )
+        # 文件读写状态追踪与安全防护系统
         file_state_token = bind_file_states(self._file_state_store.for_session(active_session_key))
         request_token = bind_request_context(request_ctx)
         workspace_token = bind_workspace_scope(effective_scope)
@@ -824,12 +834,12 @@ class AgentLoop:
                 max_tool_result_chars=self.max_tool_result_chars,
                 hook=hook,
                 error_message="Sorry, I encountered an error calling the AI model.",
-                concurrent_tools=True,
-                workspace=effective_scope.project_path,
+                concurrent_tools=True,  # 是否允许并发调用工具
+                workspace=effective_scope.project_path, # 工作空间
                 session_key=session.key if session else None,
-                context_window_tokens=self.context_window_tokens,
+                context_window_tokens=self.context_window_tokens, # 上下文窗口大小
                 context_block_limit=self.context_block_limit,
-                provider_retry_mode=self.provider_retry_mode,
+                provider_retry_mode=self.provider_retry_mode,   # 重试模式
                 progress_callback=on_progress,
                 stream_progress_deltas=on_stream is not None,
                 retry_wait_callback=on_retry_wait,
@@ -967,10 +977,19 @@ class AgentLoop:
     async def _dispatch(self, msg: InboundMessage) -> None:
         """Process a message: per-session serial, cross-session concurrent."""
         session_key = self._effective_session_key(msg)
+        # _effective_session_key : 业务层的session_key
+        # msg.session_key : 物理层的session_key
+        # 业务路由session_key
         if session_key != msg.session_key:
             msg = dataclasses.replace(msg, session_key_override=session_key)
+            
+        # 会话锁，每个会话一个，确保同一会话的消息串行处理，会话间可以并发
+        # setdefault保证不覆盖session_key
         lock = self._session_locks.setdefault(session_key, asyncio.Lock())
+        
+        # 并发锁，限制并发数
         gate = self._concurrency_gate or nullcontext()
+        
 
         pending: asyncio.Queue | None = None
         try:
@@ -1018,6 +1037,7 @@ class AgentLoop:
                     )
                     completed_channel = msg.channel
                     completed_chat_id = msg.chat_id
+                    # 非流式模式
                     if response is not None:
                         await self.bus.publish_outbound(response)
                         completed_channel = response.channel
@@ -1130,7 +1150,7 @@ class AgentLoop:
             except (RuntimeError, BaseExceptionGroup):
                 logger.debug("MCP server '{}' cleanup error (can be ignored)", name)
         self._mcp_stacks.clear()
-
+    # 跟踪状态
     def _schedule_background(self, coro) -> None:
         """Schedule a coroutine as a tracked background task (drained on shutdown)."""
         task = asyncio.create_task(coro)
@@ -1142,7 +1162,7 @@ class AgentLoop:
         self._running = False
         logger.info("Agent loop stopping")
 
-    async def _process_system_message(
+    async def  _process_system_message(
         self,
         msg: InboundMessage,
         session_key: str | None = None,
@@ -1154,7 +1174,7 @@ class AgentLoop:
         """Process a system inbound message (e.g. subagent announce)."""
         channel, chat_id = (
             msg.chat_id.split(":", 1) if ":" in msg.chat_id else ("cli", msg.chat_id)
-        )
+        )# 物理渠道 : 聊天id
         logger.info("Processing system message from {}", msg.sender_id)
         key = msg.session_key_override or f"{channel}:{chat_id}"
         session = self.sessions.get_or_create(key)
@@ -1163,7 +1183,7 @@ class AgentLoop:
         if self._restore_pending_user_turn(session):
             self.sessions.save(session)
 
-        session, pending = self.auto_compact.prepare_session(session, key)
+        session, pending = self.auto_compact.prepare_session(session, key) # 最新会话摘要
         if pending:
             logger.info("Memory compact triggered for session {}", key)
 
@@ -1254,9 +1274,10 @@ class AgentLoop:
         tools: ToolRegistry | None = None,
     ) -> OutboundMessage | None:
         """Process a single inbound message and return the response."""
-        self._refresh_provider_snapshot()
+        self._refresh_provider_snapshot() # 刷新提供商快照  
 
         if msg.channel == "system":
+            # 子智能体结果、定时任务调度消息、后台自动化反思与记忆整理消息
             return await self._process_system_message(
                 msg,
                 session_key=session_key,
@@ -1378,8 +1399,9 @@ class AgentLoop:
     async def _state_restore(self, ctx: TurnContext) -> TurnState:
         """Restore checkpoint / pending user turn; extract documents."""
         msg = ctx.msg
-
+    # 是否携带多媒体附件（图片、文档）
         if msg.media:
+            # 提取文档中的文本
             new_content, image_only = self._prepare_message_media(msg.content, msg.media)
             ctx.msg = dataclasses.replace(msg, content=new_content, media=image_only)
             msg = ctx.msg
@@ -1412,6 +1434,7 @@ class AgentLoop:
         return self.channels_config.extract_document_text
 
     async def _state_compact(self, ctx: TurnContext) -> str:
+        # 将auto_compact的总结添加到session中
         ctx.session, pending = self.auto_compact.prepare_session(ctx.session, ctx.session_key)
         ctx.pending_summary = pending
         return "ok"
@@ -1430,9 +1453,11 @@ class AgentLoop:
             # them out of LLM context.  /new is excluded because it
             # intentionally clears the session.
             if raw.lower() != "/new":
+                # 持久化用户消息
                 ctx.user_persisted_early = self._persist_user_message_early(
                     ctx.msg, ctx.session, _command=True
                 )
+                # 将指令返回文本以assistant身份添加到session中
                 ctx.session.add_message(
                     "assistant", result.content, _command=True
                 )
@@ -1457,7 +1482,7 @@ class AgentLoop:
         if message_tool := self.tools.get("message"):
             if isinstance(message_tool, MessageTool):
                 message_tool.start_turn()
-
+        # 历史消息
         _hist_kwargs: dict[str, Any] = {
             "max_messages": self._max_messages,
             "max_tokens": self._replay_token_budget(),
@@ -1468,7 +1493,7 @@ class AgentLoop:
             ctx.session_key,
             self.llm_runtime(),
         )
-
+        # 合并系统提示词、近期历史、用户消息生成标准消息列表
         ctx.initial_messages = self._build_initial_messages(
             ctx.msg,
             ctx.session,
@@ -1754,6 +1779,7 @@ class AgentLoop:
         pending_tool_calls = checkpoint.get("pending_tool_calls") or []
 
         restored_messages: list[dict[str, Any]] = []
+        # 在消息中添加时间戳
         if isinstance(assistant_message, dict):
             restored = dict(assistant_message)
             restored.setdefault("timestamp", datetime.now().isoformat())
@@ -1777,7 +1803,7 @@ class AgentLoop:
                     "timestamp": datetime.now().isoformat(),
                 }
             )
-
+        # 去除重叠消息
         overlap = 0
         max_overlap = min(len(session.messages), len(restored_messages))
         for size in range(max_overlap, 0, -1):

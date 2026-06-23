@@ -23,7 +23,7 @@ class AutoCompact:
         self.sessions = sessions
         self.consolidator = consolidator
         self._ttl = session_ttl_minutes
-        self._archiving: set[str] = set()
+        self._archiving: set[str] = set() # 正在执行归档的会话
         self._summaries: dict[str, tuple[str, datetime]] = {}
 
     def _is_expired(self, ts: datetime | str | None,

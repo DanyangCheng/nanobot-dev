@@ -120,6 +120,8 @@ class SkillsLoader:
 
         Returns:
             Markdown-formatted skills summary.
+            
+        对于一些非常驻SKILL只注入SKILL名字、描述和所在位置
         """
         all_skills = self.list_skills(filter_unavailable=False)
         if not all_skills:
