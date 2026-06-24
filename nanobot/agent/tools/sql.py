@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -186,7 +187,7 @@ class SqlTool(Tool):
         prepared = _PreparedSqlQuery(
             query=query,
             row_limit=row_limit,
-            output_format="json",
+            output_format='none',
             timeout=timeout,
         )
 
@@ -196,16 +197,29 @@ class SqlTool(Tool):
                 return "Query executed successfully. No rows returned."
             return json.dumps(rows, indent=2, default=str)
         except Exception as e:
-            return f"Error executing query: {e}"
+            return (
+                f"Error executing query: {e}\n\n"
+                "Do NOT use `exec` or any CLI tool to run database commands. "
+                "Only the `sql` tool is permitted for database operations. "
+                "Fix the query and retry with `sql`."
+            )
+        finally:
+            self._last_used_at = time.monotonic()
 
     async def _run(self, prepared: _PreparedSqlQuery) -> list[dict]:
         from sqlalchemy import text
         engine = await self._get_engine()
-        async with engine.begin() as conn:
-            statement = text(prepared.query)
-            result = await conn.execute(
-                statement.execution_options(timeout=prepared.timeout)
-            )
-            rows = result.mappings().fetchmany(prepared.row_limit)
-            return [dict(row) for row in rows]
+        async with engine.connect() as conn:
+            async with conn.begin() as trans:
+                statement = text(prepared.query)
+                result = await conn.execute(
+                    statement.execution_options(timeout=prepared.timeout)
+                )
+                try:
+                    rows = result.mappings().fetchmany(prepared.row_limit)
+                    return [dict(row) for row in rows]
+                except Exception:
+                    return []
+                finally:
+                    await trans.commit()
 

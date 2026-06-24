@@ -186,6 +186,13 @@ class ExecTool(Tool):
             r">\s*/dev/sd",                  # write to disk
             r"\b(shutdown|reboot|poweroff)\b",  # system power
             r":\(\)\s*\{.*\};\s*:",          # fork bomb
+            # Database CLI tools — must use `sql` tool instead.
+            r"(?:^|[;&|]\s*)sqlite3\b",
+            r"(?:^|[;&|]\s*)psql\b",
+            r"(?:^|[;&|]\s*)mysql\b",
+            r"(?:^|[;&|]\s*)sqlcmd\b",
+            r"(?:^|[;&|]\s*)mongosh?\b",
+            r"(?:^|[;&|]\s*)mongo\b",
             # Block writes to nanobot internal state files (#2989).
             # history.jsonl / .dream_cursor are managed by append_history();
             # direct writes corrupt the cursor format and crash /dream.
