@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from nanobot.agent.tools.base import Tool
+from loguru import logger
 
 
 class ToolRegistry:
@@ -169,6 +170,14 @@ class ToolRegistry:
             return result
         except Exception as e:
             return f"Error executing {name}: {str(e)}" + hint
+        
+    async def close_all(self) -> None:
+        """Close all registered tools that implement resource cleanup."""
+        for tool in self._tools.values():
+            try:
+                await tool.close()
+            except Exception:
+                logger.exception("Error closing tool", tool.name)
 
     @property
     def tool_names(self) -> list[str]:

@@ -288,7 +288,6 @@ class Session:
         *,
         extend_to_user: bool = False,
     ) -> tuple[list[dict], int]:
-        # 该函数设计并不合理
         """Keep a legal recent suffix, optionally extending it back to a user turn.
 
         Returns ``(dropped, already_consolidated_count)`` where *dropped* is
@@ -407,8 +406,8 @@ class SessionManager:
         self.workspace = workspace
         self.sessions_dir = ensure_dir(self.workspace / "sessions")
         self.legacy_sessions_dir = get_legacy_sessions_dir()
-        self._cache: dict[str, Session] = {}
         # 从磁盘上载入的session缓存
+        self._cache: dict[str, Session] = {}
 
     @staticmethod
     def safe_key(key: str) -> str:
@@ -512,7 +511,7 @@ class SessionManager:
 
         if not path.exists():
             return None
-
+  
         try:
             messages = []
             metadata = {}

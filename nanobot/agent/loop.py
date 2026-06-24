@@ -343,6 +343,7 @@ class AgentLoop:
         self.commands = CommandRouter()
         register_builtin_commands(self.commands)
 
+
     @classmethod
     def from_config(
         cls,
@@ -973,6 +974,7 @@ class AgentLoop:
         finally:
             # MCP stdio transports use AnyIO cancel scopes; close them from the task that opened them.
             await self.close_mcp()
+            await self.tools.close_all()
 
     async def _dispatch(self, msg: InboundMessage) -> None:
         """Process a message: per-session serial, cross-session concurrent."""

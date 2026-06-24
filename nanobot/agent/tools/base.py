@@ -191,6 +191,10 @@ class Tool(ABC):
     def create(cls, ctx: ToolContext) -> Tool:
         return cls()
 
+    async def close(self) -> None:
+        """Clean up resources used by the tool."""
+        pass
+
     @abstractmethod
     async def execute(self, **kwargs: Any) -> Any:
         """Run the tool; returns a string or list of content blocks."""
