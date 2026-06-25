@@ -16,7 +16,35 @@ from nanobot.agent.tools.schema import (
     tool_parameters_schema,
 )
 from nanobot.config_base import Base
+from enum import StrEnum
+import asyncio
+import sqlglot
+from sqlglot import exp, parse_one
 
+
+
+class HighRiskOption(StrEnum):
+    INSERT = "insert"
+    UPDATE = "update"
+    DELETE = "delete"
+    CREATE = "create"
+    ALTER = "alter"
+    DROP = "drop"
+    TRUNCATE = "truncate"
+    GRANT = "grant"
+    REVOKE = "revoke"
+    
+AST_OPERATION_MAP = {
+    HighRiskOption.INSERT: exp.Insert,
+    HighRiskOption.UPDATE: exp.Update,
+    HighRiskOption.DELETE: exp.Delete,
+    HighRiskOption.CREATE: exp.Create,
+    HighRiskOption.ALTER: exp.Alter,
+    HighRiskOption.DROP: exp.Drop,
+    HighRiskOption.TRUNCATE: exp.Trunc,
+    HighRiskOption.GRANT: exp.Grant,
+    HighRiskOption.REVOKE: exp.Revoke,
+}
 
 class SqlToolConfig(Base):
     """Sql operations configuration."""
@@ -26,7 +54,20 @@ class SqlToolConfig(Base):
     max_row_limit: int = Field(default=1000, ge=1)
     database_url: str = ""
     read_only: bool = True
-    high_risk_patterns: list[str] = Field(default_factory=list)
+    high_risk_options:  list[str] = Field(
+        default_factory=lambda: [
+            HighRiskOption.INSERT,
+            HighRiskOption.UPDATE,
+            HighRiskOption.DELETE,
+            HighRiskOption.CREATE,
+            HighRiskOption.ALTER,
+            HighRiskOption.DROP,
+            HighRiskOption.TRUNCATE,
+            HighRiskOption.GRANT,
+            HighRiskOption.REVOKE,
+        ]
+    )
+    pool_size: int = Field(default=10, ge=1)
 
 @dataclass(slots=True)
 class _PreparedSqlQuery:
@@ -88,7 +129,7 @@ class SqlTool(Tool):
         return cls(
             timeout=cfg.timeout,
             max_row_limit=cfg.max_row_limit,
-            high_risk_patterns=cfg.high_risk_patterns,
+            high_risk_options=cfg.high_risk_options,
             database_url=cfg.database_url,
             read_only=cfg.read_only,
         )
@@ -97,34 +138,13 @@ class SqlTool(Tool):
         self,
         timeout: int = 30,
         max_row_limit: int = 1000,
-        high_risk_patterns: list[str] | None = None,
+        high_risk_options: list[str] | None = None,
         database_url: str = "",
         read_only: bool = True,
     ) -> None:
         self.timeout = timeout
         self.max_row_limit = max_row_limit
-        self.high_risk_patterns = (high_risk_patterns or []) + [
-            # DML / DDL that destroys or modifies data
-            r"\bDROP\b",
-            r"\bTRUNCATE\b",
-            r"\bDELETE\s+FROM\b",
-            r"\bALTER\b",
-            r"\bCREATE\b",
-            r"\bGRANT\b",
-            r"\bREVOKE\b",
-            r"\bRENAME\b",
-
-            # System functions or commands
-            r"\bXP_CMDSHELL\b",
-            r"\bLOAD_FILE\b",
-            r"\bINTO\s+(?:OUTFILE|DUMPFILE)\b",
-            r"\bCOPY\s+.*\s+FROM\s+PROGRAM\b",
-            r"\bPG_SLEEP\b",
-            r"\bSLEEP\s*\(",
-
-            # Performance risk
-            r"SELECT\s+\*\s+FROM",
-        ]
+        self.high_risk_options = set(high_risk_options or [])
         self._database_url = database_url
         self._engine: Any = None
         self._read_only = read_only
@@ -151,12 +171,64 @@ class SqlTool(Tool):
             self._engine = None
 
     def _check_high_risk(self, query: str) -> list[str]:
+        try:
+            ast = sqlglot.parse_one(query)
+        except Exception:
+            return []
+
         matched: list[str] = []
-        for pattern in self.high_risk_patterns:
-            if re.search(pattern, query, re.IGNORECASE):
-                matched.append(pattern)
+
+        for option, node_type in AST_OPERATION_MAP.items():
+            if option not in self.high_risk_options:
+                continue
+
+            if ast.find(node_type):
+                matched.append(option)
+
         return matched
 
+    def _inject_limit(
+        self,
+        query: str,
+        row_limit: int,
+    ) -> str:
+        try:
+            ast = parse_one(query)
+        except Exception:
+            return query
+
+        select = ast.find(exp.Select)
+
+        if select is None:
+            return query
+
+        existing_limit = select.args.get("limit")
+
+        if existing_limit is None:
+            select.set(
+                "limit",
+                exp.Limit(
+                    expression=exp.Literal.number(row_limit)
+                )
+            )
+        else:
+            try:
+                current_limit = int(
+                    existing_limit.expression.this
+                )
+
+                if current_limit > row_limit:
+                    select.set(
+                        "limit",
+                        exp.Limit(
+                            expression=exp.Literal.number(row_limit)
+                        )
+                    )
+            except Exception:
+                pass
+
+        return ast.sql()
+    
     async def execute(
         self,
         query: str | None = None,
@@ -177,13 +249,18 @@ class SqlTool(Tool):
         timeout = min(timeout, 120)
 
         matched = self._check_high_risk(query)
-        if matched:
-            if self.read_only:
-                return (
-                    """Error: Command blocked by deny pattern filter.
-                    Tool under read-only mode, to enable high-risk commands set `read_only` to `False`."""
-                )
+        if matched and self.read_only:
+            return (
+                "Error: Query contains blocked operations: "
+                f"{', '.join(matched)}. "
+                "Tool is running in read-only mode."
+            )
 
+        query = self._inject_limit(
+            query=query,
+            row_limit=row_limit,
+        )
+        
         prepared = _PreparedSqlQuery(
             query=query,
             row_limit=row_limit,
@@ -211,15 +288,14 @@ class SqlTool(Tool):
         engine = await self._get_engine()
         async with engine.connect() as conn:
             async with conn.begin() as trans:
-                statement = text(prepared.query)
-                result = await conn.execute(
-                    statement.execution_options(timeout=prepared.timeout)
-                )
                 try:
+                    statement = text(prepared.query)
+                    result = await asyncio.wait_for(conn.execute(
+                        statement.execution_options()
+                    ), prepared.timeout)
+                    
                     rows = result.mappings().fetchmany(prepared.row_limit)
                     return [dict(row) for row in rows]
                 except Exception:
                     return []
-                finally:
-                    await trans.commit()
 
