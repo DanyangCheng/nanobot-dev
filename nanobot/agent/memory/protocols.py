@@ -1,11 +1,25 @@
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, List
 from typing import Protocol
-from .models import VectorMemory, KVMemory, SearchResult
 
-    
+from .models import CollectionConfig, CollectionInfo, KVMemory, SearchResult, VectorMemory
+
+
+class VectorMemoryError(Exception):
+    """所有向量记忆相关异常的基类"""
+
+class StoreNotInitializedError(VectorMemoryError):
+    """Store used before calling initialize()"""
+
+class EmbeddingCompatibilityError(VectorMemoryError):
+    """Incompatible embedding provider"""
+
+class DimensionMismatchError(VectorMemoryError):
+    """The existing collection's dimension does not match the current embedding provider's dimension"""
+
+class CollectionNotFoundError(VectorMemoryError):
+    """The collection does not exist"""
+
+class UnsupportedDimensionError(VectorMemoryError):
+    """The embedding provider's dimension is not supported by the backend"""
 
 class VectorBackend(Protocol):
     async def upsert(self, collection: str, record: VectorMemory) -> None: ...
@@ -15,6 +29,11 @@ class VectorBackend(Protocol):
     async def delete(self, collection: str, ids: list[str]) -> None: ...
     async def clear(self, collection: str) -> None: ...
     async def gets(self, collection: str, ids: list[str]) -> list[VectorMemory]: ...
+
+    async def create_collection(self, collection: str, config: CollectionConfig) -> None: ...
+    async def delete_collection(self, collection: str) -> None: ...
+    async def get_collection_info(self, collection: str) -> CollectionInfo | None: ...
+    async def list_collections(self) -> list[str]: ...
 
 class KVBackend(Protocol):
     async def set(self, collection: str, record: KVMemory) -> None: ...
