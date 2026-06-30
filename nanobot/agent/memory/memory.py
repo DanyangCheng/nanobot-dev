@@ -1,6 +1,7 @@
 from .file_store import FileMemoryStore
-from .vector_store import VectorMemoryStore
 from .kv_store import KVMemoryStore
+from .vector_store import VectorMemoryStore
+
 
 class MemoryManager:
 

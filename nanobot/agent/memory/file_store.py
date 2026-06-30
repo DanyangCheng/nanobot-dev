@@ -10,22 +10,21 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
-from nanobot.utils.gitstore import GitStore
+
 from loguru import logger
 
+from nanobot.utils.gitstore import GitStore
 from nanobot.utils.helpers import (
     ensure_dir,
     strip_think,
     truncate_text,
 )
-
 from nanobot.utils.prompt_templates import render_template
-
 
 _RAW_ARCHIVE_MAX_CHARS = 16_000       # fallback dump (LLM failed)
 _ARCHIVE_SUMMARY_MAX_CHARS = 8_000    # LLM-produced consolidation summary
 _HISTORY_ENTRY_HARD_CAP = 64_000      # emergency cap in append_history
-    
+
 
 
 class FileMemoryStore:
@@ -616,5 +615,5 @@ class FileMemoryStore:
             except OSError:
                 logger.warning("Failed to prune dream session {}", path)
 
-    
-    
+
+
